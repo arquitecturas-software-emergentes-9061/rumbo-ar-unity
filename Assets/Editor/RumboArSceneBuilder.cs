@@ -104,10 +104,10 @@ namespace Rumbo.Editor
             canvasObject.GetComponent<CanvasScaler>().referenceResolution = new Vector2(1080, 1920);
             var eventSystem = new GameObject("Event System", typeof(UnityEngine.EventSystems.EventSystem),
                 typeof(UnityEngine.InputSystem.UI.InputSystemUIInputModule));
-            Button(canvasObject.transform, "Left -15", new Vector2(-310, 120), controller.TurnLeft);
-            Button(canvasObject.transform, "Right +15", new Vector2(310, 120), controller.TurnRight);
-            Button(canvasObject.transform, "Exit to Flutter", new Vector2(0, 120), controller.Exit);
-            Label(canvasObject.transform, "DEMO · Tap a detected floor or table to place arrow", new Vector2(0, -120));
+            Button(canvasObject.transform, "Girar -15°", new Vector2(-310, 120), controller.TurnLeft);
+            Button(canvasObject.transform, "Girar +15°", new Vector2(310, 120), controller.TurnRight);
+            Button(canvasObject.transform, "Volver a Rumbo", new Vector2(0, 120), controller.Exit);
+            Label(canvasObject.transform, "DEMO · Toca el piso para colocar la flecha", new Vector2(0, -120));
 
             EditorSceneManager.SaveScene(scene, ScenePath);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
