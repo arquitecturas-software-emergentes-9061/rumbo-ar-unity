@@ -97,6 +97,21 @@ namespace Rumbo.Ar.Infrastructure
             return 0f;
         }
 
+        public static bool IsNavigationLaunch()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            try
+            {
+                using var player = new AndroidJavaClass("com.unity3d.player.UnityPlayer");
+                using var activity = player.GetStatic<AndroidJavaObject>("currentActivity");
+                using var intent = activity.Call<AndroidJavaObject>("getIntent");
+                return intent.Call<bool>("getBooleanExtra", "rumbo_navigation", false);
+            }
+            catch (Exception error) { Debug.LogWarning("Navigation mode unavailable: " + error.Message); }
+#endif
+            return false;
+        }
+
         public static void ReturnToFlutter()
         {
             Report("closed");
