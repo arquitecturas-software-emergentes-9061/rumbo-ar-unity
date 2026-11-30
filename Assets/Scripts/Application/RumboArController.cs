@@ -28,27 +28,38 @@ namespace Rumbo.Ar.Application
         VioSample calibrationReference;
         PositionFixMessage firstFix;
         VioSample firstPose;
+        PositionFixMessage facingFix;
+        VioSample facingPose;
+        bool facingAvailable;
         double magneticBias;
         double firstMagnetic, firstCameraYaw;
         long lastPositionFixAt;
         int largeResiduals;
         string lastInstruction;
         readonly List<Canvas> demoCanvases = new();
+        bool waitingForRoute;
         Transform sessionSpace;
         Matrix4x4 anchorInSession;
         bool hadNavigationAnchor;
         string guideState;
         const float SurfaceHeightTolerance = .25f;
+        const double FloatingGuideDropMeters = .6;
+        const long ManualOriginLifetimeMs = 90000;
         [SerializeField, Min(.01f)] float guideMoveSpeed = 3f;
         [SerializeField, Min(1f)] float guideTurnSpeed = 180f;
         SpatialPoint displayedPoint;
         bool hasDisplayedPoint;
+        bool guideInView;
+        bool doorConfirmationShown;
+        double? floorInStableSpace;
+        Mesh routeArrowMesh;
 
         void Awake()
         {
             gameObject.name = FlutterArBridge.ReceiverObjectName;
             arSpaceId = Guid.NewGuid().ToString("N");
             navigation = new NavigationSession(navigationSettings);
+            if (FlutterArBridge.IsNavigationLaunch()) PrepareNavigation("");
         }
 
         readonly List<ARRaycastHit> hits = new();
@@ -66,7 +77,7 @@ namespace Rumbo.Ar.Application
             sessionSpace = anchorManager.GetComponent<XROrigin>().TrackablesParent;
             statusChangedAt = Time.realtimeSinceStartup;
             noPlaneSince = statusChangedAt;
-            FlutterArBridge.Report("started", "demo_direction_only");
+            FlutterArBridge.Report("started", waitingForRoute ? "navigation" : "demo_direction_only");
             FlutterArBridge.Report("navigation_ready", $"protocolVersion=1;arSpaceId={arSpaceId}");
             FlutterArBridge.AttachAndroidPlayer();
             ARSession.stateChanged += OnSessionStateChanged;
@@ -99,11 +110,13 @@ namespace Rumbo.Ar.Application
             ARSession.stateChanged -= OnSessionStateChanged;
             if (planeManager != null) planeManager.trackablesChanged.RemoveListener(OnPlanesChanged);
             ClearAnchor();
+            if (routeArrowMesh != null) Destroy(routeArrowMesh);
         }
 
         void Update()
         {
             UpdateTracking();
+            if (waitingForRoute) return;
             if (navigation.HasRoute)
             {
                 UpdateNavigation();
@@ -158,17 +171,20 @@ namespace Rumbo.Ar.Application
             statusChangedAt = now;
             if (next != ArTrackingStatus.Normal)
             {
+                lastInstruction = null;
                 HideArrow("tracking_unreliable");
                 vioHistory.Clear();
                 calibrationReferenceId = null;
                 firstFix = null;
+                facingFix = null;
+                facingAvailable = false;
                 navigation.PauseCorrection();
             }
         }
 
         public void PlaceAt(Vector2 screenPoint)
         {
-            if (navigation.HasRoute) return;
+            if (waitingForRoute || navigation.HasRoute) return;
             if (currentStatus != ArTrackingStatus.Normal ||
                 !raycastManager.Raycast(screenPoint, hits, TrackableType.PlaneWithinPolygon))
             {
@@ -217,8 +233,19 @@ namespace Rumbo.Ar.Application
         public void Exit() => FlutterArBridge.ReturnToFlutter();
 
         [UnityEngine.Scripting.Preserve]
+        public void PrepareNavigation(string _)
+        {
+            waitingForRoute = true;
+            facingFix = null;
+            facingAvailable = false;
+            if (arrow != null) arrow.SetActive(false);
+            HideDemoControls();
+        }
+
+        [UnityEngine.Scripting.Preserve]
         public void ResetDemo(string degrees)
         {
+            waitingForRoute = false;
             ClearAnchor();
             navigation = new NavigationSession(navigationSettings);
             ResetSpatialReference("demo");
@@ -233,6 +260,7 @@ namespace Rumbo.Ar.Application
         {
             if (!FlutterArBridge.TryRead<RouteMessage>(json, out var message, out var error) || !navigation.ReceiveRoute(message, out error))
             { Reject("route", error); return; }
+            waitingForRoute = false;
             // Keep one anchor and one arrow across reroutes in the same calibrated session.
             if (!navigation.IsCalibrated)
             {
@@ -240,13 +268,15 @@ namespace Rumbo.Ar.Application
                 vioHistory.Clear();
                 calibrationReferenceId = null;
                 firstFix = null;
+                facingFix = null;
+                facingAvailable = false;
                 lastPositionFixAt = 0;
                 magneticBias = 0;
                 largeResiduals = 0;
                 lastInstruction = null;
             }
             HideArrow("route_updated");
-            UpdateModeLabel();
+            HideDemoControls();
             ReportNavigation("route_accepted", navigation.IsCalibrated ? "" : "calibration_required");
             if (VioAvailable) FlutterArBridge.Report("normal", "route_attached");
         }
@@ -325,9 +355,18 @@ namespace Rumbo.Ar.Application
             var scale = fix.metersPerMapUnit[0];
             var now = UtcNowMs;
             if (!NavigationSession.Finite(scale) || scale < .0001 || scale > 1000 ||
-                fix.capturedAtUnixMs > now || now - fix.capturedAtUnixMs > 2000) return;
-            vioHistory.Add(new VioSample(now, CameraInStableSpace()));
-            if (!vioHistory.TryAt(fix.capturedAtUnixMs, navigationSettings.maximumVioSkewMs, out var pose)) return;
+                fix.capturedAtUnixMs > now || now - fix.capturedAtUnixMs >=
+                (fix.userConfirmed ? ManualOriginLifetimeMs : 2000)) return;
+            var pose = new VioSample(now, CameraInStableSpace());
+            if (fix.userConfirmed)
+            {
+                if (navigation.IsCalibrated || !navigation.TryGetAlignmentDirection(fix.nodeId, out _)) return;
+            }
+            else
+            {
+                vioHistory.Add(pose);
+                if (!vioHistory.TryAt(fix.capturedAtUnixMs, navigationSettings.maximumVioSkewMs, out pose)) return;
+            }
             lastPositionFixAt = fix.capturedAtUnixMs;
 
             if (navigation.IsCalibrated)
@@ -345,6 +384,16 @@ namespace Rumbo.Ar.Application
                 return;
             }
 
+            facingFix = fix;
+            facingPose = pose;
+            var canAlign = navigation.TryGetAlignmentDirection(fix.nodeId, out _);
+            if (facingAvailable != canAlign)
+            {
+                facingAvailable = canAlign;
+                ReportNavigation(canAlign ? "heading_alignment_ready" : "heading_alignment_unavailable");
+            }
+            if (fix.userConfirmed) return;
+
             var magnetic = FlutterArBridge.MagneticHeading();
             var cameraYaw = CameraYaw();
             if (firstFix == null || fix.capturedAtUnixMs - firstFix.capturedAtUnixMs > 45000)
@@ -361,49 +410,85 @@ namespace Rumbo.Ar.Application
             var dz = (fix.position[1] - firstFix.position[1]) * scale;
             if (!HeadingAlignment.TryYaw(dx, dz, pose.Position - firstPose.Position, out var yaw))
                 return;
-            if (!TryCameraHeight(out var height)) return;
             magneticBias = HeadingAlignment.MagneticYawAdjustment(firstMagnetic, magnetic, firstCameraYaw, cameraYaw);
+            ApplyPositionCalibration(fix, pose, now, yaw);
+        }
+
+        [UnityEngine.Scripting.Preserve]
+        public void ConfirmHeading(string _)
+        {
+            if (!navigation.HasRoute || navigation.IsCalibrated) return;
+            var now = UtcNowMs;
+            if (!VioAvailable)
+            { Reject("heading", "tracking_required"); return; }
+            if (facingFix == null || !navigation.TryGetAlignmentDirection(facingFix.nodeId, out var direction) ||
+                now - facingFix.capturedAtUnixMs >= (facingFix.userConfirmed ? ManualOriginLifetimeMs : 4500) ||
+                (CameraInStableSpace() - facingPose.Position).HorizontalLength > .6)
+            { Reject("heading", "origin_required"); return; }
+            if (!HeadingAlignment.TryYawFromFacing(direction, CameraForwardInStableSpace(), out var yaw))
+            { Reject("heading", "camera_too_vertical"); return; }
+            magneticBias = 0;
+            ApplyPositionCalibration(facingFix, new VioSample(now, CameraInStableSpace()), now, yaw);
+        }
+
+        void ApplyPositionCalibration(PositionFixMessage fix, VioSample pose, long now, double yaw)
+        {
+            var scale = fix.metersPerMapUnit[0];
             var referenceId = Guid.NewGuid().ToString("N");
-            var origin = (double[])fix.position.Clone();
-            origin[2] += height / scale;
             var calibration = new CalibrationMessage {
                 protocolVersion = 1, sessionId = fix.sessionId, siteId = fix.siteId, floorId = fix.floorId,
                 mapVersion = fix.mapVersion, arSpaceId = arSpaceId, calibrationId = referenceId,
-                referenceId = referenceId, mapOrigin = origin, yawDegrees = new[] { yaw },
+                referenceId = referenceId, mapOrigin = fix.position, yawDegrees = new[] { yaw },
                 metersPerMapUnit = new[] { scale }, confidence = new[] { .8 }
             };
-            if (navigation.Calibrate(calibration, arSpaceId, referenceId, pose, now, out _))
+            if (navigation.Calibrate(calibration, arSpaceId, referenceId, pose, now, out var error))
             {
                 firstFix = null;
+                facingFix = null;
+                facingAvailable = false;
                 ReportNavigation("calibration_accepted");
             }
+            else Reject("calibration", error);
         }
 
         bool TryCameraHeight(out double height)
         {
             height = 0;
             var cameraPosition = arCamera.transform.position;
-            if (!raycastManager.Raycast(new Ray(cameraPosition, Vector3.down), hits, TrackableType.PlaneWithinPolygon))
-                return false;
-            foreach (var hit in hits)
+            if (raycastManager.Raycast(new Ray(cameraPosition, Vector3.down), hits, TrackableType.PlaneWithinPolygon))
             {
-                var plane = planeManager.GetPlane(hit.trackableId);
-                var distance = cameraPosition.y - hit.pose.position.y;
-                if (plane != null && plane.alignment == PlaneAlignment.HorizontalUp &&
-                    plane.trackingState == TrackingState.Tracking && distance >= .75f && distance <= 2.3f)
-                    height = Math.Max(height, distance);
+                foreach (var hit in hits)
+                {
+                    var plane = planeManager.GetPlane(hit.trackableId);
+                    var distance = cameraPosition.y - hit.pose.position.y;
+                    if (IsTrackedFloorCandidate(plane, distance)) height = Math.Max(height, distance);
+                }
+            }
+            // Looking ahead can map the floor before ARCore has a polygon under the user.
+            foreach (var plane in planeManager.trackables)
+            {
+                var offset = cameraPosition - plane.center;
+                if (IsTrackedFloorCandidate(plane, offset.y) &&
+                    plane.size.x * plane.size.y >= .5f && offset.x * offset.x + offset.z * offset.z <= 9)
+                    height = Math.Max(height, offset.y);
             }
             return height > 0;
         }
 
-        double CameraYaw()
+        static bool IsTrackedFloorCandidate(ARPlane plane, float height) =>
+            plane != null && plane.alignment == PlaneAlignment.HorizontalUp &&
+            plane.trackingState == TrackingState.Tracking && height >= .75f && height <= 2.3f;
+
+        SpatialPoint CameraForwardInStableSpace()
         {
             var cameraForward = arCamera.transform.forward;
             var forward = hadNavigationAnchor && anchor != null
                 ? anchorInSession.MultiplyVector(anchor.transform.InverseTransformDirection(cameraForward))
                 : sessionSpace.InverseTransformDirection(cameraForward);
-            return NavigationSession.HeadingDegrees(default, Point(forward));
+            return Point(forward);
         }
+
+        double CameraYaw() => NavigationSession.HeadingDegrees(default, CameraForwardInStableSpace());
 
         // Explicitly required after AR reset/lost anchor or a floor/context change. Keeps route and destination.
         [UnityEngine.Scripting.Preserve]
@@ -442,86 +527,180 @@ namespace Rumbo.Ar.Application
             vioHistory.Add(new VioSample(now, camera));
             if (!navigation.IsCalibrated) { SetGuideState("calibration_required"); return; }
             navigation.TickCorrection(Math.Min(Time.unscaledDeltaTime, .1f), now, true);
-            if (navigation.AdvanceFromVio(camera, true)) ReportNavigation(navigation.Arrived ? "arrived" : "segment_changed");
+            if (navigation.AdvanceFromVio(camera, true))
+            {
+                hasDisplayedPoint = false;
+                ReportNavigation(navigation.Arrived ? "arrived" : "segment_changed");
+            }
             if (navigation.Arrived) { SetGuideState("arrived"); return; }
-            if (!navigation.CanGuide(true, true, true)) { SetGuideState("location_unknown"); return; }
+            if (!navigation.CanGuideDirection(true)) { SetGuideState("location_unknown"); return; }
+            if (navigation.IsGuidingToConfirmedDoor && !doorConfirmationShown)
+            {
+                doorConfirmationShown = true;
+                ReportNavigation("door_confirmation_ready");
+            }
 
             var start = navigation.SegmentStart;
             var target = navigation.Target;
+            ReportDirection(camera, target);
+            if (!floorInStableSpace.HasValue && TryCameraHeight(out var height))
+                floorInStableSpace = camera.Y - height;
             var segment = target - start;
             var lengthSquared = segment.X * segment.X + segment.Z * segment.Z;
             var along = ((camera.X - start.X) * segment.X + (camera.Z - start.Z) * segment.Z) / lengthSquared;
             // Put the arrow on the real active segment, up to 1m ahead of the projected camera position.
             var t = Math.Max(0, Math.Min(.95, along + 1 / Math.Sqrt(lengthSquared)));
             var desiredPoint = start + segment * t;
+            var floatingGuideHeight = Math.Min(start.Y, camera.Y) - FloatingGuideDropMeters;
+            var guideHeight = floorInStableSpace ?? floatingGuideHeight;
+            desiredPoint = new SpatialPoint(desiredPoint.X, guideHeight, desiredPoint.Z);
             if (hasDisplayedPoint)
             {
-                var delta = desiredPoint - displayedPoint;
+                var previous = new SpatialPoint(displayedPoint.X, guideHeight, displayedPoint.Z);
+                var delta = desiredPoint - previous;
                 if (delta.Length > 1e-6)
-                    desiredPoint = displayedPoint + delta * Math.Min(1, guideMoveSpeed * Math.Min(Time.unscaledDeltaTime, .1f) / delta.Length);
+                    desiredPoint = previous + delta * Math.Min(1, guideMoveSpeed * Math.Min(Time.unscaledDeltaTime, .1f) / delta.Length);
             }
             var desired = StableToWorld(desiredPoint);
             var worldTarget = StableToWorld(target);
-            if (!raycastManager.Raycast(new Ray(desired + Vector3.up * .5f, Vector3.down), hits, TrackableType.PlaneWithinPolygon))
-            { SetGuideState("no_surface_at_segment"); return; }
             ARPlane surface = null;
             Pose pose = default;
-            foreach (var hit in hits)
+            if (floorInStableSpace.HasValue && !TryGuideSurface(desired, out surface, out pose))
             {
-                var candidate = planeManager.GetPlane(hit.trackableId);
-                if (candidate == null || candidate.alignment != PlaneAlignment.HorizontalUp || candidate.trackingState != TrackingState.Tracking ||
-                    Mathf.Abs(hit.pose.position.y - desired.y) > SurfaceHeightTolerance) continue;
-                surface = candidate;
-                pose = hit.pose;
-                break;
+                // Use a closer point on this same segment when its forward floor is still unmapped.
+                for (var step = 1; step <= 2 && surface == null; step++)
+                {
+                    var closer = t - .3 * step / Math.Sqrt(lengthSquared);
+                    if (closer <= Math.Max(0, along)) break;
+                    var point = start + segment * closer;
+                    point = new SpatialPoint(point.X, floorInStableSpace.Value, point.Z);
+                    var world = StableToWorld(point);
+                    if (!TryGuideSurface(world, out surface, out pose)) continue;
+                    desiredPoint = point;
+                    desired = world;
+                }
             }
-            if (surface == null) { SetGuideState("no_surface_at_floor_height"); return; }
-            if (anchor == null)
+            if (surface != null && anchor == null)
             {
                 try { anchor = anchorManager.AttachAnchor(surface, pose); }
-                catch (Exception e) { SetGuideState("anchor_unavailable:" + e.Message); return; }
-                if (anchor == null) { SetGuideState("anchor_unavailable"); return; }
-                anchorInSession = sessionSpace.worldToLocalMatrix * anchor.transform.localToWorldMatrix;
-                hadNavigationAnchor = true;
-                arrow = Instantiate(arrowPrefab, anchor.transform);
-                arrow.SetActive(false);
+                catch (Exception) { surface = null; }
+                if (anchor != null)
+                {
+                    anchorInSession = sessionSpace.worldToLocalMatrix * anchor.transform.localToWorldMatrix;
+                    hadNavigationAnchor = true;
+                    if (arrow != null) arrow.transform.SetParent(anchor.transform, true);
+                }
             }
             selectedPlane = surface;
+            var placedOnFloor = surface != null && anchor != null && navigation.CanGuide(true,
+                anchor.trackingState == TrackingState.Tracking, surface.trackingState == TrackingState.Tracking);
+            if (!placedOnFloor)
+                desired = StableToWorld(new SpatialPoint(desiredPoint.X, floatingGuideHeight, desiredPoint.Z));
+            if (arrow == null) arrow = CreateRouteArrow(anchor != null ? anchor.transform : sessionSpace);
             var direction = worldTarget - desired;
             direction.y = 0;
             if (direction.sqrMagnitude < .000001f) { SetGuideState("segment_too_short"); return; }
             var rotation = Quaternion.LookRotation(direction, Vector3.up);
             if (hasDisplayedPoint) rotation = Quaternion.RotateTowards(arrow.transform.rotation, rotation, guideTurnSpeed * Math.Min(Time.unscaledDeltaTime, .1f));
-            arrow.transform.SetPositionAndRotation(pose.position + Vector3.up * .025f, rotation);
+            arrow.transform.SetPositionAndRotation(placedOnFloor ? pose.position + Vector3.up * .045f : desired, rotation);
             displayedPoint = desiredPoint;
             hasDisplayedPoint = true;
-            var visible = navigation.CanGuide(true, anchor.trackingState == TrackingState.Tracking, selectedPlane.trackingState == TrackingState.Tracking);
-            arrow.SetActive(visible);
-            SetGuideState(visible ? "visible" : "anchor_or_surface_unreliable");
-            if (visible)
+            arrow.SetActive(true);
+            SetGuideState(placedOnFloor ? "visible" : "visible_in_space");
+            var view = arCamera.WorldToViewportPoint(arrow.transform.position);
+            SetGuideInView(view.z > 0 && view.x > .1f && view.x < .9f && view.y > .27f && view.y < .82f);
+        }
+
+        GameObject CreateRouteArrow(Transform parent)
+        {
+            if (routeArrowMesh == null)
             {
-                var instruction = HeadingAlignment.Instruction(
-                    NavigationSession.HeadingDegrees(camera, target) - CameraYaw() - magneticBias);
-                var meters = (int)Math.Ceiling((target - camera).HorizontalLength);
-                var nextInstruction = $"turn={instruction};meters={meters}";
-                if (nextInstruction != lastInstruction)
+                // One extruded silhouette. The tip points along local +Z.
+                var outline = new[] {
+                    new Vector2(-.075f, -.26f), new Vector2(.075f, -.26f),
+                    new Vector2(.075f, .02f), new Vector2(.23f, .02f),
+                    new Vector2(0, .35f), new Vector2(-.23f, .02f), new Vector2(-.075f, .02f)
+                };
+                var count = outline.Length;
+                var vertices = new Vector3[2 * count];
+                var triangles = new List<int> { 0, 1, 2, 0, 2, 6, 5, 3, 4, 7, 9, 8, 7, 13, 9, 12, 11, 10 };
+                for (var i = 0; i < count; i++)
                 {
-                    lastInstruction = nextInstruction;
-                    ReportNavigation("guidance", nextInstruction);
+                    vertices[i] = new Vector3(outline[i].x, 0, outline[i].y);
+                    vertices[count + i] = new Vector3(outline[i].x, .065f, outline[i].y);
+                    var next = (i + 1) % count;
+                    triangles.AddRange(new[] { i, i + count, next, next, i + count, next + count });
                 }
+                routeArrowMesh = new Mesh { name = "Single route arrow", vertices = vertices, triangles = triangles.ToArray() };
+                routeArrowMesh.RecalculateNormals();
+                routeArrowMesh.RecalculateBounds();
             }
+            var instance = new GameObject("Route guide", typeof(MeshFilter), typeof(MeshRenderer));
+            instance.transform.SetParent(parent, false);
+            instance.GetComponent<MeshFilter>().sharedMesh = routeArrowMesh;
+            var renderer = instance.GetComponent<MeshRenderer>();
+            renderer.sharedMaterial = arrowPrefab.GetComponentInChildren<Renderer>().sharedMaterial;
+            var colors = new MaterialPropertyBlock();
+            colors.SetColor("_BaseColor", new Color32(49, 89, 244, 255));
+            renderer.SetPropertyBlock(colors);
+            return instance;
+        }
+
+        void SetGuideInView(bool inView)
+        {
+            if (guideInView == inView) return;
+            guideInView = inView;
+            ReportNavigation("guide_in_view", inView ? "in_view" : "out_of_view");
+        }
+
+        bool TryGuideSurface(Vector3 point, out ARPlane surface, out Pose pose)
+        {
+            surface = null;
+            pose = default;
+            if (!raycastManager.Raycast(new Ray(point + Vector3.up * .5f, Vector3.down), hits, TrackableType.PlaneWithinPolygon)) return false;
+            foreach (var hit in hits)
+            {
+                var candidate = planeManager.GetPlane(hit.trackableId);
+                if (candidate == null || candidate.alignment != PlaneAlignment.HorizontalUp ||
+                    candidate.trackingState != TrackingState.Tracking ||
+                    Mathf.Abs(hit.pose.position.y - point.y) > SurfaceHeightTolerance) continue;
+                surface = candidate;
+                pose = hit.pose;
+                return true;
+            }
+            return false;
+        }
+
+        void ReportDirection(SpatialPoint camera, SpatialPoint target)
+        {
+            var forward = CameraForwardInStableSpace();
+            if (forward.HorizontalLength < .2) return;
+            var yaw = NavigationSession.HeadingDegrees(camera, target) -
+                NavigationSession.HeadingDegrees(default, forward) - magneticBias;
+            var instruction = HeadingAlignment.Instruction(yaw);
+            var angle = 5 * Mathf.RoundToInt(Mathf.DeltaAngle(0, (float)yaw) / 5);
+            var meters = (int)Math.Ceiling((target - camera).HorizontalLength);
+            var next = $"turn={instruction};meters={meters};angle={angle}";
+            if (next == lastInstruction) return;
+            lastInstruction = next;
+            ReportNavigation("guidance", next);
         }
 
         void SetGuideState(string state)
         {
-            if (state != "visible" && arrow != null) arrow.SetActive(false);
-            if (state != "visible") lastInstruction = null;
+            if (state != "visible" && state != "visible_in_space")
+            {
+                if (arrow != null) arrow.SetActive(false);
+                SetGuideInView(false);
+            }
+            if (state == "tracking_unreliable" || state == "calibration_required" ||
+                state == "location_unknown" || state == "arrived") lastInstruction = null;
             if (guideState == state) return;
             guideState = state;
             ReportNavigation("navigation_guide", state);
         }
 
-        void UpdateModeLabel()
+        void HideDemoControls()
         {
             foreach (var canvas in FindObjectsByType<Canvas>(FindObjectsSortMode.None))
                 if (canvas.renderMode == RenderMode.ScreenSpaceOverlay)
@@ -537,6 +716,8 @@ namespace Rumbo.Ar.Application
             vioHistory.Clear();
             calibrationReferenceId = null;
             firstFix = null;
+            facingFix = null;
+            facingAvailable = false;
             lastPositionFixAt = 0;
             largeResiduals = 0;
             magneticBias = 0;
@@ -567,6 +748,9 @@ namespace Rumbo.Ar.Application
             selectedPlane = null;
             hadNavigationAnchor = false;
             hasDisplayedPoint = false;
+            guideInView = false;
+            doorConfirmationShown = false;
+            floorInStableSpace = null;
         }
     }
 }

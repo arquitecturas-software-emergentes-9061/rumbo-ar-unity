@@ -67,6 +67,22 @@ namespace Rumbo.Ar.Tests
         }
 
         [UnityTest]
+        public IEnumerator PreparingRealNavigationHidesDiagnosticControlsBeforeTheRouteArrives()
+        {
+            var controls = new GameObject("Diagnostic controls", typeof(Canvas));
+            controls.transform.SetParent(root.transform);
+            controls.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+
+            Send("PrepareNavigation", "");
+            Assert.That(controls.activeSelf, Is.False);
+            Send("ReceiveRoute", JsonUtility.ToJson(Route()));
+            Assert.That(controls.activeSelf, Is.False);
+            Send("ResetDemo", "0");
+            Assert.That(controls.activeSelf, Is.True);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator PublicReceiversPreserveArrowSessionAndProgressDuringReroute()
         {
             var nav = Calibrate();

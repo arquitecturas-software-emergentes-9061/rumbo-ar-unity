@@ -29,6 +29,7 @@ namespace Rumbo.Ar.Domain
         public string originNodeId;
         public string destinationNodeId;
         public string activeNodeId; // target, never the origin
+        public bool confirmArrivalAtDoor;
         public NavigationNode[] nodes;
     }
 
@@ -62,6 +63,7 @@ namespace Rumbo.Ar.Domain
         public long capturedAtUnixMs;
         public double[] position;
         public double[] metersPerMapUnit;
+        public bool userConfirmed;
     }
 
     [Serializable]

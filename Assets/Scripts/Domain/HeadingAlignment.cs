@@ -12,8 +12,17 @@ namespace Rumbo.Ar.Domain
             if (!NavigationSession.Finite(expected) || !NavigationSession.Finite(measured) ||
                 expected < 1.25 || measured < 1.25 || Math.Abs(expected - measured) > Math.Max(.65, expected * .25))
                 return false;
-            yaw = Signed(NavigationSession.HeadingDegrees(default, displacement) -
-                NavigationSession.HeadingDegrees(default, new SpatialPoint(mapX, 0, mapZ)));
+            return TryYawFromFacing(new SpatialPoint(mapX, 0, mapZ), displacement, out yaw);
+        }
+
+        public static bool TryYawFromFacing(SpatialPoint mapDirection, SpatialPoint cameraForward, out double yaw)
+        {
+            yaw = 0;
+            if (!NavigationSession.Finite(mapDirection.HorizontalLength) || mapDirection.HorizontalLength < 1e-6 ||
+                !NavigationSession.Finite(cameraForward.HorizontalLength) || cameraForward.HorizontalLength < .3)
+                return false;
+            yaw = Signed(NavigationSession.HeadingDegrees(default, cameraForward) -
+                NavigationSession.HeadingDegrees(default, mapDirection));
             return true;
         }
 

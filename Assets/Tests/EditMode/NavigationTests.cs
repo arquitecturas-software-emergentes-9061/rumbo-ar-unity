@@ -88,6 +88,16 @@ namespace Rumbo.Ar.Tests
         }
 
         [Test]
+        public void ConfirmedCameraHeadingAlignsWithoutAWalkAndRejectsLookingStraightDown()
+        {
+            var forwardOnMap = new SpatialPoint(0, 0, 2);
+            Assert.That(HeadingAlignment.TryYawFromFacing(forwardOnMap, new SpatialPoint(.8, -.6, 0), out var yaw), Is.True);
+            Assert.That(yaw, Is.EqualTo(90).Within(.001));
+            Assert.That(HeadingAlignment.TryYawFromFacing(forwardOnMap, new SpatialPoint(0, -1, .01), out _), Is.False);
+            Assert.That(HeadingAlignment.TryYawFromFacing(default, new SpatialPoint(1, 0, 0), out _), Is.False);
+        }
+
+        [Test]
         public void MapTransformUsesDistinctOriginScaleYawAndElevation()
         {
             Calibrated(90, 2, new SpatialPoint(4, 3, 5));
@@ -151,6 +161,44 @@ namespace Rumbo.Ar.Tests
             Assert.That(session.AdvanceFromVio(new SpatialPoint(10, 1.6, 10), true), Is.True);
             Assert.That(session.Arrived, Is.True);
             Assert.That(session.CanGuide(true, true, true), Is.False);
+        }
+
+        [Test]
+        public void VioProgressesAfterWalkingIntoTheNextMappedLeg()
+        {
+            Calibrated();
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(1.05, 1.6, 10.6), true), Is.False);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(1.05, 1.6, 10.25), true), Is.True);
+            Assert.That(session.ActiveNodeId, Is.EqualTo("c"));
+            Assert.That(session.Arrived, Is.False);
+        }
+
+        [Test]
+        public void ShortDoorwayDoesNotConfirmArrivalOnTheCorridorSide()
+        {
+            var route = Route();
+            route.nodes[2] = Node("c", .8, 10);
+            Assert.That(session.ReceiveRoute(route, out _), Is.True);
+            Assert.That(session.Calibrate(Calibration(), "ar-1", "ref-1", new VioSample(Now, default), Now, out _), Is.True);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(0, 1.6, 10), true), Is.True);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(0, 1.6, 10), true), Is.False);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(.5, 1.6, 10), false), Is.False);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(.5, 1.6, 10), true), Is.True);
+            Assert.That(session.Arrived, Is.True);
+        }
+
+        [Test]
+        public void ConfirmedDoorNeverCompletesByVioAlone()
+        {
+            var route = Route();
+            route.confirmArrivalAtDoor = true;
+            Assert.That(session.ReceiveRoute(route, out _), Is.True);
+            Assert.That(session.Calibrate(Calibration(), "ar-1", "ref-1", new VioSample(Now, default), Now, out _), Is.True);
+            Assert.That(session.IsGuidingToConfirmedDoor, Is.False);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(0, 1.6, 10), true), Is.True);
+            Assert.That(session.IsGuidingToConfirmedDoor, Is.True);
+            Assert.That(session.AdvanceFromVio(new SpatialPoint(10, 1.6, 10), true), Is.False);
+            Assert.That(session.Arrived, Is.False);
         }
 
         [Test]
@@ -346,6 +394,7 @@ namespace Rumbo.Ar.Tests
         {
             Calibrated();
             Assert.That(session.CanGuide(ar, anchor, plane), Is.False);
+            Assert.That(session.CanGuideDirection(ar), Is.EqualTo(ar));
             Assert.That(session.CanGuide(true, true, true), Is.True);
         }
 

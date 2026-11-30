@@ -241,7 +241,7 @@ GameObject:
   - component: {fileID: 382303256}
   - component: {fileID: 382303255}
   m_Layer: 0
-  m_Name: "DEMO \xB7 Tap a detected floor or table to place arrow"
+  m_Name: "DEMO \xB7 Toca el piso para colocar la flecha"
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -299,7 +299,7 @@ MonoBehaviour:
     m_HorizontalOverflow: 0
     m_VerticalOverflow: 0
     m_LineSpacing: 1
-  m_Text: "DEMO \xB7 Tap a detected floor or table to place arrow"
+  m_Text: "DEMO \xB7 Toca el piso para colocar la flecha"
 --- !u!222 &382303256
 CanvasRenderer:
   m_ObjectHideFlags: 0
@@ -353,7 +353,7 @@ GameObject:
   - component: {fileID: 545100886}
   - component: {fileID: 545100885}
   m_Layer: 0
-  m_Name: Left -15
+  m_Name: Girar -15°
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -485,7 +485,7 @@ GameObject:
   - component: {fileID: 546900354}
   - component: {fileID: 546900353}
   m_Layer: 0
-  m_Name: Exit to Flutter
+  m_Name: Volver a Rumbo
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -543,7 +543,7 @@ MonoBehaviour:
     m_HorizontalOverflow: 0
     m_VerticalOverflow: 0
     m_LineSpacing: 1
-  m_Text: Exit to Flutter
+  m_Text: Volver a Rumbo
 --- !u!222 &546900354
 CanvasRenderer:
   m_ObjectHideFlags: 0
@@ -564,7 +564,7 @@ GameObject:
   - component: {fileID: 759249432}
   - component: {fileID: 759249431}
   m_Layer: 0
-  m_Name: Left -15
+  m_Name: Girar -15°
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -622,7 +622,7 @@ MonoBehaviour:
     m_HorizontalOverflow: 0
     m_VerticalOverflow: 0
     m_LineSpacing: 1
-  m_Text: Left -15
+  m_Text: Girar -15°
 --- !u!222 &759249432
 CanvasRenderer:
   m_ObjectHideFlags: 0
@@ -1059,7 +1059,7 @@ GameObject:
   - component: {fileID: 1515994161}
   - component: {fileID: 1515994160}
   m_Layer: 0
-  m_Name: Right +15
+  m_Name: Girar +15°
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -1297,7 +1297,7 @@ GameObject:
   - component: {fileID: 1786288708}
   - component: {fileID: 1786288707}
   m_Layer: 0
-  m_Name: Exit to Flutter
+  m_Name: Volver a Rumbo
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -1429,7 +1429,7 @@ GameObject:
   - component: {fileID: 1960319593}
   - component: {fileID: 1960319592}
   m_Layer: 0
-  m_Name: Right +15
+  m_Name: Girar +15°
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -1487,7 +1487,7 @@ MonoBehaviour:
     m_HorizontalOverflow: 0
     m_VerticalOverflow: 0
     m_LineSpacing: 1
-  m_Text: Right +15
+  m_Text: Girar +15°
 --- !u!222 &1960319593
 CanvasRenderer:
   m_ObjectHideFlags: 0

@@ -54,6 +54,7 @@ namespace Rumbo.Ar.Domain
         public bool Matches(NavigationContext context) => SameContext(route, context);
         public bool IsCalibrated => calibration != null;
         public bool Arrived { get; private set; }
+        public bool IsGuidingToConfirmedDoor => HasRoute && route.confirmArrivalAtDoor && activeIndex == route.nodes.Length - 1;
         public int ActiveIndex => activeIndex;
         public string ActiveNodeId => route?.nodes[activeIndex].nodeId;
         public string SessionId => route?.sessionId;
@@ -62,8 +63,11 @@ namespace Rumbo.Ar.Domain
         public string CalibrationId => calibration?.calibrationId;
         public SpatialPoint Correction => correction;
         public SpatialPoint CorrectionTarget => correctionTarget;
+        public bool CanGuideDirection(bool arTracking) =>
+            HasRoute && IsCalibrated && locationKnown && !Arrived && arTracking;
+
         public bool CanGuide(bool arTracking, bool anchorTracking, bool surfaceTracking) =>
-            HasRoute && IsCalibrated && locationKnown && !Arrived && arTracking && anchorTracking && surfaceTracking;
+            CanGuideDirection(arTracking) && anchorTracking && surfaceTracking;
 
         public static bool Finite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
         public static bool Id(string v) => !string.IsNullOrWhiteSpace(v) && v.Length <= 128;
@@ -163,6 +167,18 @@ namespace Rumbo.Ar.Domain
 
         public SpatialPoint SegmentStart => MapToAr(route.nodes[activeIndex - 1].position);
         public SpatialPoint Target => MapToAr(route.nodes[activeIndex].position);
+
+        public bool TryGetAlignmentDirection(string nodeId, out SpatialPoint direction)
+        {
+            direction = default;
+            if (!HasRoute || Arrived || activeIndex < 1 || route.nodes[activeIndex - 1].nodeId != nodeId)
+                return false;
+            var start = route.nodes[activeIndex - 1].position;
+            var end = route.nodes[activeIndex].position;
+            direction = new SpatialPoint(end[0] - start[0], 0, end[1] - start[1]);
+            return true;
+        }
+
         public static double HeadingDegrees(SpatialPoint from, SpatialPoint to) => Math.Atan2(to.X - from.X, to.Z - from.Z) * 180 / Math.PI;
 
         public bool ReceiveProgress(ProgressMessage next, long now, out string error)
@@ -187,8 +203,26 @@ namespace Rumbo.Ar.Domain
         public bool AdvanceFromVio(SpatialPoint position, bool tracking)
         {
             if (!tracking || !IsCalibrated || !locationKnown || Arrived || !Finite(position.Length)) return false;
-            // A calibrated camera is a known position. Never skip unobserved waypoints by elapsed time or by heading.
-            if ((Target - position).HorizontalLength > settings.waypointRadiusMeters) return false;
+            var target = Target;
+            var finalLeg = activeIndex == route.nodes.Length - 1;
+            var distance = (target - position).HorizontalLength;
+            if (finalLeg)
+            {
+                if (IsGuidingToConfirmedDoor) return false;
+                var leg = target - SegmentStart;
+                // Short doorway links must still be traversed before arrival.
+                if (distance > Math.Min(settings.waypointRadiusMeters, leg.HorizontalLength * .55)) return false;
+            }
+            else if (distance > settings.waypointRadiusMeters)
+            {
+                var next = MapToAr(route.nodes[activeIndex + 1].position) - target;
+                var offset = position - target;
+                var length = next.HorizontalLength;
+                var along = (offset.X * next.X + offset.Z * next.Z) / length;
+                var lateral = Math.Abs(offset.X * next.Z - offset.Z * next.X) / length;
+                // Observing the camera on the following mapped leg also proves the turn was made.
+                if (along < 0 || along > length || lateral > settings.waypointRadiusMeters * .5) return false;
+            }
             if (activeIndex == route.nodes.Length - 1) Arrived = true;
             else activeIndex++;
             return true;
