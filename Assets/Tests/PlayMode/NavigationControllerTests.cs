@@ -67,6 +67,37 @@ namespace Rumbo.Ar.Tests
         }
 
         [UnityTest]
+        public IEnumerator TurningSwitchesBetweenWorldAndScreenGuidesWithoutMovingTheRoute()
+        {
+            var nav = Calibrate();
+            var arrow = Arrow();
+            var update = type.GetMethod("UpdateGuideVisibility", Private);
+            update.Invoke(controller, new object[] { new Vector3(.5f, .5f, 1f), 0d });
+            Assert.That(arrow.activeSelf, Is.True);
+
+            update.Invoke(controller, new object[] { new Vector3(1.2f, .5f, 1f), 90d });
+            var indicator = (Component)Get("reorientation");
+            Assert.That(indicator.gameObject.activeSelf, Is.True);
+            Assert.That(((RectTransform)indicator.transform).anchorMin.x, Is.GreaterThan(.5f));
+            Assert.That(arrow.activeSelf, Is.False);
+
+            update.Invoke(controller, new object[] { new Vector3(.5f, .5f, -1f), -180d });
+            Assert.That(((RectTransform)indicator.transform).anchorMin.x, Is.EqualTo(.5f).Within(.05f));
+            Assert.That(indicator.gameObject.activeSelf, Is.True);
+
+            update.Invoke(controller, new object[] { new Vector3(.5f, .5f, 1f), 0d });
+            Assert.That(arrow.activeSelf, Is.True);
+            Assert.That(indicator.gameObject.activeSelf, Is.False);
+            Assert.That(nav.ActiveNodeId, Is.EqualTo("b"));
+            Assert.That(nav.CalibrationId, Is.EqualTo("cal"));
+
+            update.Invoke(controller, new object[] { new Vector3(.5f, .5f, -1f), -180d });
+            type.GetMethod("SetGuideState", Private).Invoke(controller, new object[] { "tracking_unreliable" });
+            Assert.That(indicator.gameObject.activeSelf, Is.False);
+            yield return null;
+        }
+
+        [UnityTest]
         public IEnumerator PreparingRealNavigationHidesDiagnosticControlsBeforeTheRouteArrives()
         {
             var controls = new GameObject("Diagnostic controls", typeof(Canvas));

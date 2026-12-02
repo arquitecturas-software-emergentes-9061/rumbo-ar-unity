@@ -53,6 +53,7 @@ namespace Rumbo.Ar.Application
         bool doorConfirmationShown;
         double? floorInStableSpace;
         Mesh routeArrowMesh;
+        ArReorientationIndicator reorientation;
 
         void Awake()
         {
@@ -236,6 +237,7 @@ namespace Rumbo.Ar.Application
         public void PrepareNavigation(string _)
         {
             waitingForRoute = true;
+            reorientation?.Hide();
             facingFix = null;
             facingAvailable = false;
             if (arrow != null) arrow.SetActive(false);
@@ -542,7 +544,13 @@ namespace Rumbo.Ar.Application
 
             var start = navigation.SegmentStart;
             var target = navigation.Target;
-            ReportDirection(camera, target);
+            var toTarget = target - camera;
+            double? relativeYaw = null;
+            if (HeadingAlignment.TryRelativeYaw(toTarget, CameraForwardInStableSpace(), magneticBias, out var yaw))
+            {
+                relativeYaw = yaw;
+                ReportDirection(yaw, toTarget.HorizontalLength);
+            }
             if (!floorInStableSpace.HasValue && TryCameraHeight(out var height))
                 floorInStableSpace = camera.Y - height;
             var segment = target - start;
@@ -605,10 +613,8 @@ namespace Rumbo.Ar.Application
             arrow.transform.SetPositionAndRotation(placedOnFloor ? pose.position + Vector3.up * .045f : desired, rotation);
             displayedPoint = desiredPoint;
             hasDisplayedPoint = true;
-            arrow.SetActive(true);
             SetGuideState(placedOnFloor ? "visible" : "visible_in_space");
-            var view = arCamera.WorldToViewportPoint(arrow.transform.position);
-            SetGuideInView(view.z > 0 && view.x > .1f && view.x < .9f && view.y > .27f && view.y < .82f);
+            UpdateGuideVisibility(arCamera.WorldToViewportPoint(arrow.transform.position), relativeYaw);
         }
 
         GameObject CreateRouteArrow(Transform parent)
@@ -646,6 +652,23 @@ namespace Rumbo.Ar.Application
             return instance;
         }
 
+        void UpdateGuideVisibility(Vector3 view, double? relativeYaw)
+        {
+            var turnAround = relativeYaw.HasValue && HeadingAlignment.Instruction(relativeYaw.Value) == "around";
+            var inView = !turnAround && view.z > 0 && view.x > .1f && view.x < .9f &&
+                view.y > .27f && view.y < .82f;
+            arrow.SetActive(inView);
+            SetGuideInView(inView);
+            if (inView || !relativeYaw.HasValue)
+            {
+                reorientation?.Hide();
+                return;
+            }
+
+            reorientation ??= ArReorientationIndicator.Create(transform);
+            reorientation.Show((float)relativeYaw.Value, turnAround, view.y);
+        }
+
         void SetGuideInView(bool inView)
         {
             if (guideInView == inView) return;
@@ -671,16 +694,12 @@ namespace Rumbo.Ar.Application
             return false;
         }
 
-        void ReportDirection(SpatialPoint camera, SpatialPoint target)
+        void ReportDirection(double yaw, double distance)
         {
-            var forward = CameraForwardInStableSpace();
-            if (forward.HorizontalLength < .2) return;
-            var yaw = NavigationSession.HeadingDegrees(camera, target) -
-                NavigationSession.HeadingDegrees(default, forward) - magneticBias;
             var instruction = HeadingAlignment.Instruction(yaw);
-            var angle = 5 * Mathf.RoundToInt(Mathf.DeltaAngle(0, (float)yaw) / 5);
-            var meters = (int)Math.Ceiling((target - camera).HorizontalLength);
-            var next = $"turn={instruction};meters={meters};angle={angle}";
+            var angle = 5 * Mathf.RoundToInt((float)yaw / 5);
+            var meters = (int)Math.Ceiling(distance);
+            var next = $"turn={instruction};meters={meters};angle={angle};guideOwner=unity";
             if (next == lastInstruction) return;
             lastInstruction = next;
             ReportNavigation("guidance", next);
@@ -692,6 +711,7 @@ namespace Rumbo.Ar.Application
             {
                 if (arrow != null) arrow.SetActive(false);
                 SetGuideInView(false);
+                reorientation?.Hide();
             }
             if (state == "tracking_unreliable" || state == "calibration_required" ||
                 state == "location_unknown" || state == "arrived") lastInstruction = null;
@@ -703,7 +723,7 @@ namespace Rumbo.Ar.Application
         void HideDemoControls()
         {
             foreach (var canvas in FindObjectsByType<Canvas>(FindObjectsSortMode.None))
-                if (canvas.renderMode == RenderMode.ScreenSpaceOverlay)
+                if (canvas.renderMode == RenderMode.ScreenSpaceOverlay && canvas != reorientation?.Overlay)
                 {
                     demoCanvases.Add(canvas);
                     canvas.gameObject.SetActive(false);
@@ -734,6 +754,7 @@ namespace Rumbo.Ar.Application
 
         void HideArrow(string reason)
         {
+            reorientation?.Hide();
             if (arrow == null || !arrow.activeSelf) return;
             arrow.SetActive(false);
             FlutterArBridge.Report("guide_hidden", reason);
@@ -741,6 +762,7 @@ namespace Rumbo.Ar.Application
 
         void ClearAnchor()
         {
+            reorientation?.Hide();
             if (arrow != null) Destroy(arrow);
             if (anchor != null && anchorManager != null) anchorManager.TryRemoveAnchor(anchor);
             arrow = null;
