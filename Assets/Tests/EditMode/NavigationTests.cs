@@ -87,6 +87,26 @@ namespace Rumbo.Ar.Tests
             Assert.That(HeadingAlignment.Instruction(yaw), Is.EqualTo(expected));
         }
 
+        [TestCase(-1, 0, "right", 90)]
+        [TestCase(1, 0, "left", -90)]
+        [TestCase(0, -1, "around", -180)]
+        [TestCase(0, 1, "straight", 0)]
+        public void RelativeYawReorientsToTheSameTarget(double x, double z, string turn, double expectedYaw)
+        {
+            var target = new SpatialPoint(0, 0, 3);
+            Assert.That(HeadingAlignment.TryRelativeYaw(target, new SpatialPoint(x, 0, z), 0, out var yaw), Is.True);
+            Assert.That(yaw, Is.EqualTo(expectedYaw).Within(.001));
+            Assert.That(HeadingAlignment.Instruction(yaw), Is.EqualTo(turn));
+        }
+
+        [Test]
+        public void RelativeYawRejectsVerticalCameraAndCoincidentTarget()
+        {
+            Assert.That(HeadingAlignment.TryRelativeYaw(new SpatialPoint(0, 0, 2),
+                new SpatialPoint(0, -1, 0), 0, out _), Is.False);
+            Assert.That(HeadingAlignment.TryRelativeYaw(default, new SpatialPoint(0, 0, 1), 0, out _), Is.False);
+        }
+
         [Test]
         public void ConfirmedCameraHeadingAlignsWithoutAWalkAndRejectsLookingStraightDown()
         {

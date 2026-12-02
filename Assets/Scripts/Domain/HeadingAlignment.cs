@@ -32,6 +32,21 @@ namespace Rumbo.Ar.Domain
             return NavigationSession.Finite(disagreement) && Math.Abs(disagreement) <= 20 ? disagreement * .2 : 0;
         }
 
+        public static bool TryRelativeYaw(SpatialPoint directionToTarget, SpatialPoint cameraForward,
+            double magneticBias, out double yaw)
+        {
+            yaw = 0;
+            var distance = directionToTarget.HorizontalLength;
+            var facingLength = cameraForward.HorizontalLength;
+            if (!NavigationSession.Finite(distance) || distance < 1e-6 ||
+                !NavigationSession.Finite(facingLength) || facingLength < .2 ||
+                !NavigationSession.Finite(magneticBias))
+                return false;
+            yaw = Signed(NavigationSession.HeadingDegrees(default, directionToTarget) -
+                NavigationSession.HeadingDegrees(default, cameraForward) - magneticBias);
+            return true;
+        }
+
         public static string Instruction(double yaw)
         {
             var signed = Signed(yaw);
