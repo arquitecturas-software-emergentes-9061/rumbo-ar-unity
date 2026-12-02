@@ -111,6 +111,7 @@ namespace Rumbo.Ar.Application
             ARSession.stateChanged -= OnSessionStateChanged;
             if (planeManager != null) planeManager.trackablesChanged.RemoveListener(OnPlanesChanged);
             ClearAnchor();
+            if (reorientation != null) Destroy(reorientation.gameObject);
             if (routeArrowMesh != null) Destroy(routeArrowMesh);
         }
 
@@ -665,7 +666,8 @@ namespace Rumbo.Ar.Application
                 return;
             }
 
-            reorientation ??= ArReorientationIndicator.Create(transform);
+            reorientation ??= ArReorientationIndicator.Create(arCamera,
+                arrow.GetComponent<MeshFilter>().sharedMesh, arrow.GetComponent<MeshRenderer>().sharedMaterial);
             reorientation.Show((float)relativeYaw.Value, turnAround, view.y);
         }
 
@@ -723,7 +725,7 @@ namespace Rumbo.Ar.Application
         void HideDemoControls()
         {
             foreach (var canvas in FindObjectsByType<Canvas>(FindObjectsSortMode.None))
-                if (canvas.renderMode == RenderMode.ScreenSpaceOverlay && canvas != reorientation?.Overlay)
+                if (canvas.renderMode == RenderMode.ScreenSpaceOverlay)
                 {
                     demoCanvases.Add(canvas);
                     canvas.gameObject.SetActive(false);

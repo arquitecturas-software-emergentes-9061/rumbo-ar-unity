@@ -1,115 +1,151 @@
+using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.UI;
+using UnityEngine.Rendering;
 
 namespace Rumbo.Ar.Infrastructure
 {
-    // Unity owns both visual guides. This overlay only renders the direction it receives.
-    public sealed class ArReorientationIndicator : MaskableGraphic
+    // The indicator sits in the camera's 3D view when the guide on the route is out of frame.
+    public sealed class ArReorientationIndicator : MonoBehaviour
     {
-        bool around;
-        float yaw;
+        Camera cameraView;
+        MeshFilter meshFilter;
+        Mesh straight;
+        Mesh around;
 
-        public static ArReorientationIndicator Create(Transform parent)
+        public static ArReorientationIndicator Create(Camera cameraView, Mesh routeArrow, Material material)
         {
-            var canvasObject = new GameObject("ArReorientation", typeof(RectTransform),
-                typeof(Canvas), typeof(CanvasScaler));
-            canvasObject.transform.SetParent(parent, false);
-            var canvas = canvasObject.GetComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            var scaler = canvasObject.GetComponent<CanvasScaler>();
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1080, 1920);
-
-            var marker = new GameObject("DirectionMarker", typeof(RectTransform), typeof(CanvasRenderer));
-            marker.transform.SetParent(canvas.transform, false);
-            var indicator = marker.AddComponent<ArReorientationIndicator>();
-            indicator.raycastTarget = false;
-            indicator.rectTransform.sizeDelta = new Vector2(120, 120);
+            var marker = new GameObject("3D reorientation arrow", typeof(MeshFilter), typeof(MeshRenderer));
             marker.SetActive(false);
+            marker.transform.SetParent(cameraView.transform, false);
+
+            var indicator = marker.AddComponent<ArReorientationIndicator>();
+            indicator.cameraView = cameraView;
+            indicator.meshFilter = marker.GetComponent<MeshFilter>();
+            indicator.straight = ShadedCopy(routeArrow);
+            indicator.around = CreateTurnAround();
+
+            var renderer = marker.GetComponent<MeshRenderer>();
+            renderer.sharedMaterials = new[] { material, material };
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            var tint = new MaterialPropertyBlock();
+            tint.SetColor("_BaseColor", new Color32(49, 89, 244, 255));
+            renderer.SetPropertyBlock(tint, 0);
+            tint.SetColor("_BaseColor", new Color32(16, 37, 124, 255));
+            renderer.SetPropertyBlock(tint, 1);
             return indicator;
         }
 
-        public Canvas Overlay => GetComponentInParent<Canvas>(true);
-
         public void Show(float relativeYaw, bool turnAround, float projectedHeight)
         {
-            var x = turnAround ? .5f : Mathf.Abs(relativeYaw) < 28f ? .5f : relativeYaw > 0 ? .9f : .1f;
-            var y = x == .5f && !turnAround ? (projectedHeight > .5f ? .76f : .36f) : .56f;
-            var safe = Screen.safeArea;
-            var position = new Vector2((safe.x + safe.width * x) / Screen.width,
-                (safe.y + safe.height * y) / Screen.height);
-            rectTransform.anchorMin = rectTransform.anchorMax = position;
-            rectTransform.anchoredPosition = Vector2.zero;
-            var displayYaw = 5f * Mathf.Round(relativeYaw / 5f);
-            if (around != turnAround || yaw != displayYaw)
-            {
-                yaw = displayYaw;
-                around = turnAround;
-                SetVerticesDirty();
-            }
+            var side = !turnAround && Mathf.Abs(relativeYaw) >= 28f;
+            var x = side ? (relativeYaw > 0 ? .82f : .18f) : .5f;
+            var y = side || turnAround ? .53f : (projectedHeight > .5f ? .72f : .36f);
+            var depth = Mathf.Max(.65f, cameraView.nearClipPlane + .2f);
+            var viewPoint = new Vector3(x, y, depth);
+            var frameWidth = Vector3.Distance(cameraView.ViewportToWorldPoint(new Vector3(0f, y, depth)),
+                cameraView.ViewportToWorldPoint(new Vector3(1f, y, depth)));
+            transform.position = cameraView.ViewportToWorldPoint(viewPoint);
+            transform.localScale = Vector3.one * (frameWidth * .29f);
+            // Keep the tip readable and expose the solid side walls in the camera view.
+            var roll = turnAround ? 0f : -Mathf.Clamp(relativeYaw, -100f, 100f);
+            transform.localRotation = Quaternion.AngleAxis(roll, Vector3.forward) *
+                Quaternion.Euler(-58f, -10f, 0f);
+            meshFilter.sharedMesh = turnAround ? around : straight;
             gameObject.SetActive(true);
         }
 
         public void Hide() => gameObject.SetActive(false);
 
-        protected override void OnPopulateMesh(VertexHelper mesh)
+        void OnDestroy()
         {
-            mesh.Clear();
-            var scale = rectTransform.rect.width;
-            var blue = new Color32(22, 62, 216, 245);
-            // A circular backing keeps the arrow readable over the camera image.
-            for (var i = 0; i < 24; i++)
+            Destroy(straight);
+            Destroy(around);
+        }
+
+        static Mesh ShadedCopy(Mesh source)
+        {
+            var vertices = source.vertices;
+            var indices = source.triangles;
+            var faces = new List<int>();
+            var sides = new List<int>();
+            for (var i = 0; i < indices.Length; i += 3)
             {
-                var angle = i * Mathf.PI / 12;
-                var next = (i + 1) * Mathf.PI / 12;
-                Triangle(mesh, Vector2.zero, new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * scale * .49f,
-                    new Vector2(Mathf.Cos(next), Mathf.Sin(next)) * scale * .49f, blue);
+                var a = indices[i];
+                var b = indices[i + 1];
+                var c = indices[i + 2];
+                var flat = vertices[a].y == vertices[b].y && vertices[a].y == vertices[c].y;
+                (flat ? faces : sides).AddRange(new[] { a, b, c });
             }
-            if (around)
+            var mesh = new Mesh { name = "Extruded direction arrow", vertices = vertices, subMeshCount = 2 };
+            mesh.SetTriangles(faces, 0);
+            mesh.SetTriangles(sides, 1);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
+        }
+
+        static Mesh CreateTurnAround()
+        {
+            const int steps = 16;
+            const float radius = .19f;
+            const float halfWidth = .055f;
+            const float thickness = .085f;
+            var strip = new List<Vector2>
             {
-                var middle = Vector2.up * .02f;
-                var previous = new Vector2(.21f, -.2f);
-                for (var i = 0; i <= 12; i++)
-                {
-                    var angle = i * Mathf.PI / 12;
-                    var next = middle + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * .21f;
-                    Stroke(mesh, previous * scale, next * scale, scale * .08f);
-                    previous = next;
-                }
-                Vector2 tip = new(-.21f, -.29f);
-                Stroke(mesh, previous * scale, (tip + Vector2.up * .12f) * scale, scale * .08f);
-                Head(mesh, tip, Vector2.down, scale);
-                return;
+                new(radius + halfWidth, -.22f), new(radius - halfWidth, -.22f)
+            };
+            for (var i = 0; i <= steps; i++)
+            {
+                var theta = i * Mathf.PI / steps;
+                var radial = new Vector2(Mathf.Cos(theta), Mathf.Sin(theta));
+                strip.Add(radial * (radius + halfWidth));
+                strip.Add(radial * (radius - halfWidth));
+            }
+            strip.Add(new Vector2(-radius - halfWidth, -.105f));
+            strip.Add(new Vector2(-radius + halfWidth, -.105f));
+            strip.Add(new Vector2(-radius - .135f, -.125f));
+            strip.Add(new Vector2(-radius + .135f, -.125f));
+
+            var count = strip.Count + 1;
+            strip.Add(new Vector2(-radius, -.33f));
+            var vertices = new Vector3[count * 2];
+            for (var i = 0; i < count; i++)
+            {
+                vertices[i] = new Vector3(strip[i].x, 0f, strip[i].y);
+                vertices[count + i] = new Vector3(strip[i].x, thickness, strip[i].y);
             }
 
-            var radians = yaw * Mathf.Deg2Rad;
-            var direction = new Vector2(Mathf.Sin(radians), Mathf.Cos(radians));
-            Stroke(mesh, -direction * scale * .27f, direction * scale * .13f, scale * .09f);
-            Head(mesh, direction * .31f, direction, scale);
-        }
+            var faces = new List<int>();
+            var sides = new List<int>();
+            void Face(int a, int b, int c)
+            {
+                faces.AddRange(new[] { a, c, b, a + count, b + count, c + count });
+            }
+            void Side(int a, int b)
+            {
+                sides.AddRange(new[] { a, a + count, b, b, a + count, b + count });
+            }
 
-        static void Head(VertexHelper mesh, Vector2 tip, Vector2 direction, float scale)
-        {
-            var center = tip - direction * .22f;
-            var side = new Vector2(-direction.y, direction.x) * .14f;
-            Triangle(mesh, tip * scale, (center + side) * scale, (center - side) * scale, Color.white);
-        }
+            var tip = count - 1;
+            Side(1, 0);
+            for (var i = 0; i + 3 < tip; i += 2)
+            {
+                Face(i, i + 1, i + 2);
+                Face(i + 2, i + 1, i + 3);
+                Side(i, i + 2);
+                Side(i + 3, i + 1);
+            }
+            Face(tip - 2, tip - 1, tip);
+            Side(tip - 2, tip);
+            Side(tip, tip - 1);
 
-        static void Stroke(VertexHelper mesh, Vector2 a, Vector2 b, float width)
-        {
-            var direction = (b - a).normalized;
-            var side = new Vector2(-direction.y, direction.x) * (width * .5f);
-            Triangle(mesh, a + side, a - side, b - side, Color.white);
-            Triangle(mesh, a + side, b - side, b + side, Color.white);
-        }
-
-        static void Triangle(VertexHelper mesh, Vector2 a, Vector2 b, Vector2 c, Color32 tint)
-        {
-            var start = mesh.currentVertCount;
-            mesh.AddVert(a, tint, Vector2.zero);
-            mesh.AddVert(b, tint, Vector2.zero);
-            mesh.AddVert(c, tint, Vector2.zero);
-            mesh.AddTriangle(start, start + 1, start + 2);
+            var mesh = new Mesh { name = "Extruded U-turn arrow", vertices = vertices, subMeshCount = 2 };
+            mesh.SetTriangles(faces, 0);
+            mesh.SetTriangles(sides, 1);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            return mesh;
         }
     }
 }

@@ -67,22 +67,45 @@ namespace Rumbo.Ar.Tests
         }
 
         [UnityTest]
-        public IEnumerator TurningSwitchesBetweenWorldAndScreenGuidesWithoutMovingTheRoute()
+        public IEnumerator TurningSwitchesBetweenExtrudedGuidesWithoutMovingTheRoute()
         {
             var nav = Calibrate();
-            var arrow = Arrow();
+            var camera = new GameObject("Synthetic camera", typeof(Camera)).GetComponent<Camera>();
+            camera.transform.SetParent(root.transform);
+            Set("arCamera", camera);
+            var prefab = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            prefab.transform.SetParent(root.transform);
+            prefab.SetActive(false);
+            Set("arrowPrefab", prefab);
+            var arrow = (GameObject)type.GetMethod("CreateRouteArrow", Private)
+                .Invoke(controller, new object[] { root.transform });
+            Set("arrow", arrow);
             var update = type.GetMethod("UpdateGuideVisibility", Private);
             update.Invoke(controller, new object[] { new Vector3(.5f, .5f, 1f), 0d });
             Assert.That(arrow.activeSelf, Is.True);
 
             update.Invoke(controller, new object[] { new Vector3(1.2f, .5f, 1f), 90d });
             var indicator = (Component)Get("reorientation");
+            var meshFilter = indicator.GetComponent<MeshFilter>();
+            var straight = meshFilter.sharedMesh;
             Assert.That(indicator.gameObject.activeSelf, Is.True);
-            Assert.That(((RectTransform)indicator.transform).anchorMin.x, Is.GreaterThan(.5f));
+            Assert.That(indicator.GetComponent<MeshRenderer>(), Is.Not.Null);
+            Assert.That(straight.bounds.size.y, Is.GreaterThan(0));
+            Assert.That(straight.GetTriangles(1), Is.Not.Empty);
+            Assert.That(camera.WorldToViewportPoint(indicator.transform.position).x, Is.GreaterThan(.5f));
+            Assert.That(Vector3.Dot(indicator.transform.forward, camera.transform.right), Is.GreaterThan(.5f));
             Assert.That(arrow.activeSelf, Is.False);
 
+            update.Invoke(controller, new object[] { new Vector3(-.2f, .5f, 1f), -90d });
+            Assert.That(camera.WorldToViewportPoint(indicator.transform.position).x, Is.LessThan(.5f));
+            Assert.That(Vector3.Dot(indicator.transform.forward, camera.transform.right), Is.LessThan(-.5f));
+
             update.Invoke(controller, new object[] { new Vector3(.5f, .5f, -1f), -180d });
-            Assert.That(((RectTransform)indicator.transform).anchorMin.x, Is.EqualTo(.5f).Within(.05f));
+            var around = meshFilter.sharedMesh;
+            Assert.That(around, Is.Not.SameAs(straight));
+            Assert.That(around.bounds.size.y, Is.GreaterThan(0));
+            Assert.That(around.GetTriangles(1), Is.Not.Empty);
+            Assert.That(camera.WorldToViewportPoint(indicator.transform.position).x, Is.EqualTo(.5f).Within(.05f));
             Assert.That(indicator.gameObject.activeSelf, Is.True);
 
             update.Invoke(controller, new object[] { new Vector3(.5f, .5f, 1f), 0d });
